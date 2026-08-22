@@ -58,11 +58,15 @@ ages out logs older than whatever you set.
 
 ```hcl
 module "app" {
-  source = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/lambda-web-app?ref=v2.2.0"
+  source = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/lambda-web-app?ref=v4.0.0"
 
   app_name   = "my-app"
   aws_region = var.aws_region
   source_dir = "${path.module}/../dist-lambda"
+
+  # Required. The ceiling on the execution role — pass aws-account's
+  # `application_boundary_arn` output. See below.
+  permissions_boundary_arn = var.application_boundary_arn
 
   ssm_secret_env_vars = {
     APP_PASSWORD   = "/my-app/app_password"
@@ -101,6 +105,73 @@ output "url" {
    ```bash
    aws ssm put-parameter --name "/my-app/app_password" --type SecureString --value "..."
    ```
+
+## `permissions_boundary_arn` is required
+
+No default, deliberately, and the same reasoning as
+`github-oidc-deploy-role` — one convention for one idea, in one repo.
+
+A permissions boundary caps the execution role's effective permissions to the
+intersection of the boundary and whatever is attached to it. That still holds
+if a root config over-grants in the `aws_iam_role_policy` it attaches to
+`lambda_role_name`, and it still holds if something attaches an extra policy
+out of band later.
+
+This is the execution role — the principal Lambda runs your request handler as.
+It is the only role in the account reachable from the public internet without
+first compromising CI, and until v4.0.0 it was the only role class in the
+account with no ceiling on it at all.
+
+**Why required and not optional-with-a-default.** Optional would have made this
+a MINOR release that every project could adopt by bumping a tag, and every
+project that never set the argument would have stayed exactly as exposed as
+before, with nothing anywhere saying so. That is the failure mode that is
+invisible. Required fails the plan once, names the missing argument, and is
+fixed by one line. Pass aws-account's `application_boundary_arn` output:
+
+```hcl
+permissions_boundary_arn = var.application_boundary_arn
+```
+
+**The ARN is not yours to choose.** aws-account conditions the deploy role's
+`iam:CreateRole` on `iam:PermissionsBoundary` naming that exact policy. A
+syntactically valid but different policy ARN passes this module's validation
+and is then refused by AWS at apply time with `AccessDenied`, because the
+condition is evaluated by IAM, not here.
+
+## `iam_path` defaults to `/`, and changing it replaces the role
+
+`path` is immutable on an IAM role. The AWS provider marks it `ForceNew`, so
+changing it is a destroy-and-recreate rather than an update. Measured rather
+than assumed — a plan whose only changed attribute was `path`:
+
+```
+~ path = "/" -> "/application/" # forces replacement
+Plan: 1 to add, 0 to change, 1 to destroy.
+```
+
+For a deployed function that means the execution role Lambda is configured with
+is destroyed and recreated, and anything attached to it from outside this
+module goes with it — including the `aws_iam_role_policy` the usage example
+above attaches for DynamoDB.
+
+Contrast with the boundary, which is why the two arguments landed together but
+behave nothing alike:
+
+| Change | Mechanism | Effect on a live function |
+|---|---|---|
+| add `permissions_boundary_arn` | `PutRolePermissionsBoundary` | in-place, role untouched otherwise |
+| change `iam_path` | `DeleteRole` + `CreateRole` | role replaced, out-of-module policies destroyed |
+
+So the default is `/`, which is where every role this module has ever created
+already lives. Adopting v4.0.0 on an existing project is a boundary-only
+change: in place, no replacement, nothing to import.
+
+Set `iam_path` for a **new** project if you want application roles grouped
+under one path, or set it on an existing one deliberately, in an apply you are
+watching. Changing this module's *default* in a future release would be a MAJOR
+release by itself, because it would replace the execution role of every
+consumer that never set it on a tag bump they expected to be routine.
 
 ## `ssm_secret_env_vars` is resolved at apply time, not at runtime
 

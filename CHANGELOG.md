@@ -9,7 +9,73 @@ the note under that version).
 Versions follow semver *from the consumer's point of view*: MAJOR means an
 existing deployment cannot move onto this version by bumping the tag alone.
 
-## Unreleased
+## v4.0.0 — 2026-08-22
+
+**`lambda-web-app` only.** Every other module is untouched, but the tag moves
+for the whole repo and a consumer pins one tag across its config, so bumping to
+v4.0.0 means re-pinning every `?ref=` and adding one argument to any
+`lambda-web-app` block.
+
+**What a consumer has to do:** add `permissions_boundary_arn` to the module
+block. That is the whole migration. Do not set `iam_path` — see below.
+
+### Changed (breaking)
+
+- **`lambda-web-app` requires `permissions_boundary_arn`.** The module now sets
+  `permissions_boundary` on `aws_iam_role.lambda_exec`, and the argument has no
+  default. Existing configs fail at plan time with a missing-required-argument
+  error naming it until they pass one.
+
+  **Why this is breaking rather than optional.** Optional-with-a-default was
+  the other defensible answer and it was rejected on its failure mode. An
+  optional argument means a project that never sets it keeps an unbounded
+  execution role, on a tag that claims to have added boundaries, with nothing
+  in any plan or apply saying otherwise. Required means the failure is a plan
+  error, once, fixed by one line, at a moment when someone is already looking.
+  `github-oidc-deploy-role` made the same call for the same reason in v2, and
+  a second convention for the same idea in the same repo is worse than either
+  convention on its own.
+
+  **Why it matters here specifically.** This is the Lambda execution role — the
+  principal that runs the request handler. Every other role class in the
+  account already had a ceiling; this one did not, and it is the only one
+  reachable from the public internet without first compromising CI. The gap was
+  recorded as the known residual hole in `aws-account/docs/decisions.md` #4 on
+  2026-08-10 and this release is the first of the three steps that closes it.
+
+  **Adopting it does not replace anything.** Adding a boundary to an existing
+  role is `PutRolePermissionsBoundary`, an in-place update. A plan on a live
+  project shows `1 to change, 0 to destroy` — no replacement, no import, no
+  downtime. Verify before applying anyway; this is the execution role of a
+  running function.
+
+  Pass `aws-account`'s `application_boundary_arn` output. The ARN is not a free
+  choice: aws-account conditions the deploy role's `iam:CreateRole` on
+  `iam:PermissionsBoundary` naming that exact policy, so a different valid
+  policy ARN passes this module's validation and is then refused by IAM at
+  apply time.
+
+### Added
+
+- **`lambda-web-app` accepts `iam_path`, defaulting to `/`.** Grouping
+  application roles under a path makes them selectable as a set by a future
+  boundary or SCP.
+
+  **Leave it alone when upgrading.** `path` is `ForceNew` on `aws_iam_role`, so
+  changing it destroys and recreates the role — measured, not assumed:
+
+  ```
+  ~ path = "/" -> "/application/" # forces replacement
+  Plan: 1 to add, 0 to change, 1 to destroy.
+  ```
+
+  On a live project that takes the execution role Lambda is configured with,
+  and takes any out-of-module `aws_iam_role_policy` attached to it — the
+  DynamoDB grant in every generated project — with it. The default is `/`
+  precisely so that adopting v4.0.0 stays a pure in-place boundary change.
+
+  Set it on a new project, or on an existing one deliberately. Changing the
+  *default* in a later release would be a MAJOR release on its own.
 
 ### Documentation
 

@@ -82,8 +82,17 @@ data "aws_ssm_parameter" "secrets" {
   with_decryption = true
 }
 
+# The role Lambda runs the request handler as. Two attributes below are the
+# whole of P26 as far as this module is concerned:
+#
+#   permissions_boundary  required, so an unbounded execution role cannot be
+#                         produced by forgetting a line. See variables.tf.
+#   path                  defaults to "/" because it is ForceNew — see the
+#                         variable, which records the plan output proving it.
 resource "aws_iam_role" "lambda_exec" {
-  name = "${var.app_name}-lambda-exec"
+  name                 = "${var.app_name}-lambda-exec"
+  path                 = var.iam_path
+  permissions_boundary = var.permissions_boundary_arn
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"

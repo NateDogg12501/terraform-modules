@@ -110,3 +110,78 @@ variable "ssm_secret_env_vars" {
   type        = map(string)
   default     = {}
 }
+
+variable "permissions_boundary_arn" {
+  description = <<-EOT
+    ARN of the permissions boundary policy attached to the function's execution
+    role. **Required, on purpose — there is no default.**
+
+    A boundary caps what the execution role can ever do, whatever is attached
+    to it later and by whom. This is the role Lambda runs your request handler
+    as, so it is the one principal in the account an attacker can reach without
+    first compromising CI — and until this argument existed it was the only
+    role class in the account with no ceiling at all.
+
+    Required rather than optional for the same reason github-oidc-deploy-role
+    makes it required, and the reasoning transfers exactly: these roles are
+    created by automation from a template, so an optional argument means one
+    forgotten line produces an unbounded role that nothing complains about.
+    Optional would have made this a MINOR release that silently left every
+    project that never set it exactly as exposed as before. Required makes the
+    plan fail instead, once, with a message naming the argument.
+
+    This module consumes the boundary; it does not create it. That policy is
+    account-scoped and belongs in the account bootstrap config — pass
+    aws-account's `application_boundary_arn` output.
+
+    Whoever creates this role may also be required BY THAT BOUNDARY'S OWNER to
+    stamp this exact ARN: aws-account conditions the deploy role's
+    iam:CreateRole on `iam:PermissionsBoundary` naming it. Passing a different
+    valid policy ARN is refused by AWS at apply time, not here.
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::(aws|[0-9]{12}):policy/", var.permissions_boundary_arn))
+    error_message = "permissions_boundary_arn must be an IAM policy ARN (arn:aws:iam::<account-id>:policy/... or an AWS-managed arn:aws:iam::aws:policy/...). A role ARN or an empty string will not do."
+  }
+}
+
+variable "iam_path" {
+  description = <<-EOT
+    IAM path for the execution role. Grouping application roles under one path
+    makes them selectable as a set — e.g. a boundary or SCP that constrains
+    arn:aws:iam::*:role/application/*.
+
+    **The default is "/" and changing it is not free.** `path` is immutable on
+    an IAM role: the AWS provider marks it ForceNew, so moving an existing role
+    to a new path is a destroy-and-recreate, not an update. Measured, not
+    assumed — `terraform plan` on a role whose only changed attribute was
+    `path` reports:
+
+        ~ path = "/" -> "/application/" # forces replacement
+        Plan: 1 to add, 0 to change, 1 to destroy.
+
+    For a deployed function that means the execution role Lambda is configured
+    with is deleted and recreated, and anything attached to it out-of-module —
+    notably the `aws_iam_role_policy` a root config attaches for DynamoDB — is
+    destroyed with it and must be recreated in the same apply.
+
+    So the default stays "/", which is where every role this module has ever
+    created already lives. That keeps `permissions_boundary_arn` a pure
+    in-place update: adding a boundary to an existing role is
+    PutRolePermissionsBoundary, which changes nothing else about it.
+
+    Set this only for a NEW project, or deliberately, with the replacement
+    understood. Changing this module's DEFAULT later would be a MAJOR release
+    on its own — it would replace the execution role of every consumer that
+    never set it, on a tag bump they expected to be routine.
+  EOT
+  type        = string
+  default     = "/"
+
+  validation {
+    condition     = can(regex("^/([A-Za-z0-9+=,.@_-]+/)*$", var.iam_path))
+    error_message = "iam_path must begin and end with \"/\" (\"/\" itself is valid)."
+  }
+}

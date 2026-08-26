@@ -21,6 +21,10 @@ Two kinds, and the difference is worth keeping straight — see
 - [`modules/s3-bucket`](modules/s3-bucket) — a general-purpose S3 bucket,
   encrypted and locked down by default. Motivating use case: backing a
   project's own Terraform state.
+- [`modules/app-subdomain`](modules/app-subdomain) — publishes an existing
+  Lambda Function URL at a real hostname: ACM certificate, CloudFront
+  distribution, Route 53 alias records. Pairs with `lambda-web-app`; needs the
+  account's shared hosted zone, which is `aws-account`'s.
 
 **Prerequisite modules** — what has to exist before CI can deploy at all:
 
@@ -37,7 +41,10 @@ two separate `aws_lambda_permission` statements, the AWS provider v6+
 requirement, the `hash_key`-not-`key_schema` GSI workaround, SSM
 `SecureString` instead of Secrets Manager for cost reasons, S3's Always Free
 limits being usage-based rather than configuration-based, the OIDC provider
-being one-per-account and failing with `EntityAlreadyExists` on a second).
+being one-per-account and failing with `EntityAlreadyExists` on a second,
+`app-subdomain` needing a us-east-1 provider mapped in by the caller and
+leaving the Function URL public because Origin Access Control cannot carry a
+browser POST).
 
 **`terraform init` + `terraform validate` pass** for every module — checked
 on every push by [CI](#ci) rather than asserted here — and the
@@ -47,8 +54,11 @@ whole chain has been exercised live: a project generated from
 `git::https://...`, resolved providers, and validated clean. `lambda-web-app`
 has since been through a real `terraform apply` against an AWS account (from
 `n8nDemo`) and the deployed Function URL was verified serving traffic end to
-end. `s3-bucket`, `github-oidc-provider` and `github-oidc-deploy-role` have not
-yet been through a live `terraform apply` — CI covers `init`/`validate` only.
+end. `s3-bucket`, `github-oidc-provider`, `github-oidc-deploy-role` and
+`app-subdomain` have not yet been through a live `terraform apply` — CI covers
+`init`/`validate` only. `app-subdomain` additionally cannot be applied at all
+until the account's hosted zone exists and the domain is delegated to it at the
+registrar; `kids-ledger` is the project that will prove it.
 
 ### Application vs prerequisite modules
 
@@ -61,7 +71,7 @@ the difference is what keeps this repo from drifting into a junk drawer:
 | Consumed by | A project's `terraform/` root config | An account-level bootstrap config, usually applied once by hand |
 | Lifecycle | Created and destroyed with the project | Outlives every project in the account |
 | How many | One per project that needs it | `github-oidc-provider`: one per AWS account. `github-oidc-deploy-role`: one per repo per environment |
-| Today | `lambda-web-app`, `dynamodb-single-table`, `s3-bucket` | `github-oidc-provider`, `github-oidc-deploy-role` |
+| Today | `lambda-web-app`, `dynamodb-single-table`, `s3-bucket`, `app-subdomain` | `github-oidc-provider`, `github-oidc-deploy-role` |
 
 The practical consequence: `terraform destroy` on a project must not take a
 prerequisite with it. That is why the provider module documents adopting an
@@ -105,6 +115,8 @@ tag alone* — v2.0.0, for instance, needs a `terraform import` first.
    ```
 
    Today that is this file's example above, `modules/lambda-web-app/README.md`,
+   `modules/app-subdomain/README.md` (two examples in that one — it shows
+   `lambda-web-app` beside itself, since the pair is the point),
    `modules/dynamodb-single-table/README.md`, `modules/s3-bucket/README.md`
    (two examples in that one — the bucket and its optional DynamoDB lock
    table), `modules/github-oidc-provider/README.md`, and

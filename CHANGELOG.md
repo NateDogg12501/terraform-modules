@@ -9,6 +9,73 @@ the note under that version).
 Versions follow semver *from the consumer's point of view*: MAJOR means an
 existing deployment cannot move onto this version by bumping the tag alone.
 
+## v4.1.0 — 2026-08-25
+
+**One new module, nothing else touched.** `app-subdomain` publishes an existing
+Lambda Function URL at a real hostname. Every other module is byte-identical to
+v4.0.0, so a consumer that only re-pins `?ref=` gets no change in behaviour —
+this is additive in the strict sense.
+
+**What a consumer has to do:** nothing, unless it wants a hostname. To want one,
+see the module's README — a `provider` alias for us-east-1, a `module` block,
+and `hosted_zone_id` from `aws-account`'s `apps_hosted_zone_id` output.
+
+**Prerequisite that is not in this repo:** the account needs a public hosted
+zone and the domain has to be delegated to it at the registrar. Both are
+`aws-account`'s. A project that applies this module against an undelegated zone
+does not fail fast — ACM's DNS validation waits about 45 minutes for a record
+the public internet cannot see, then times out complaining about validation.
+
+### Added
+
+- **`app-subdomain`** — an ACM certificate (us-east-1, DNS-validated), a
+  CloudFront distribution with the Function URL as its origin, and the A/AAAA
+  alias records pointing one at the other. Takes a finished `hostname` string,
+  because the root config is what knows the environment; takes
+  `lambda_function_url` whole, because one output into one input has nothing to
+  get wrong in between.
+
+  **Free in every configuration it can produce, so it has no
+  `cost_acknowledged` gate** — and per this repo's own rule, the absence is
+  recorded rather than left to look like an omission. Certificates are free,
+  CloudFront's 1 TB and 10 M requests are always-free rather than
+  twelve-month, alias queries to a CloudFront target are free at any volume,
+  and Lambda-to-CloudFront origin transfer is $0/GB. The $0.50/month hosted
+  zone the records live in is real, and is `aws-account`'s, not this module's.
+
+  **It leaves the Function URL public, deliberately.** Origin Access Control
+  with `AWS_IAM` is the AWS-native lockdown and it cannot carry a browser POST:
+  CloudFront signs the origin request but copies `x-amz-content-sha256` from
+  the viewer rather than hashing the body itself, and Lambda Function URLs
+  reject unsigned payloads. GETs succeed, writes fail with
+  `InvalidSignatureException`, at runtime, past every plan and every GET-only
+  smoke test. Hashing at the edge is not available either — CloudFront
+  Functions cannot read the body, Lambda@Edge has no free tier. The module
+  README and `docs/decisions.md` carry the full reasoning and what would change
+  it.
+
+  **`sni-only` is pinned** in `viewer_certificate`. The alternative,
+  dedicated-IP custom SSL, is $600/month and is one dropdown away in the
+  console — the single most expensive thing anyone can switch on by accident in
+  CloudFront.
+
+  **No `configuration_aliases`, and a `precondition` instead.** Declaring the
+  us-east-1 alias would have been the tidier expression of "this module needs a
+  us-east-1 provider", and it would have made the module impossible to
+  `terraform validate` on its own — which is exactly what this repo's CI does
+  to every directory under `modules/`. So the caller maps its own alias onto
+  the module's default provider, and a `precondition` on the certificate fails
+  the plan, naming the region it found, if that mapping is missing.
+
+### Not changed
+
+- **`lambda-web-app` is untouched.** An earlier draft of this release made the
+  Function URL private by default, which would have been a MAJOR bump. The OAC
+  limitation above is why it isn't: private in the `AWS_IAM` sense breaks every
+  write, and there is no cheaper mechanism that doesn't. The module keeps
+  `authorization_type = "NONE"` and its two public-invoke permissions exactly
+  as v4.0.0 had them.
+
 ## v4.0.0 — 2026-08-22
 
 **`lambda-web-app` only.** Every other module is untouched, but the tag moves

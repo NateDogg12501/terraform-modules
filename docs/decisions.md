@@ -176,3 +176,106 @@ one day old and `aws-account` its only consumer.
 of three, but it makes the human-readable repository name unparseable for the
 role description, and it invites a caller to paste a prefix they built by hand —
 the exact error the construction exists to remove.
+
+## 2026-08-25 — `app-subdomain` leaves the Function URL public, because OAC cannot carry a POST
+
+**Decision.** `app-subdomain` fronts a Lambda Function URL with CloudFront and
+does nothing to stop the Function URL being called directly. It creates no
+Origin Access Control, sets no `AWS_IAM` authorization, and injects no secret
+origin header. `lambda-web-app` is unchanged: `authorization_type` stays
+`"NONE"`.
+
+**Why not Origin Access Control, which is the AWS-native answer.** OAC with
+`authorization_type = "AWS_IAM"` is what AWS documents for exactly this shape,
+and it does not work for anything a browser talks to. CloudFront signs the
+origin request with SigV4, but it does not hash the request body — it copies the
+`x-amz-content-sha256` header from the **viewer** request into the signature,
+because it streams the body to the origin rather than buffering it at the edge.
+Lambda Function URLs reject unsigned payloads. AWS says so in an `Important`
+callout on its own page, and the worked example it offers is a Python script
+signing with boto3:
+
+  https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-restricting-access-to-lambda.html
+
+So under OAC every GET works and every POST and PUT fails with
+`InvalidSignatureException`. **The shape of that failure is what decided this**,
+more than the failure itself: it does not appear at plan time, at apply time, or
+in any smoke test that fetches a health endpoint. It appears the first time a
+real person submits a real form, weeks later, as a signature error that names
+nothing to do with the change that caused it. A GET-only project could adopt OAC
+safely today and be armed for the day it adds its first write.
+
+**Why not compute the hash at the edge.** Both edge options were priced.
+CloudFront Functions cannot read the request body at all — a documented
+restriction, so there is nothing to hash. Lambda@Edge can, and is the workaround
+AWS's own blog reaches for, but it has no free tier of any kind: it bills per
+request and per GB-second on every request forever, which would make it the only
+billable compute in a design whose whole premise is that the compute is free. It
+also truncates bodies past its limit, and a truncated body hashes to a value the
+origin will reject — so the fix would itself fail on exactly the large uploads it
+was added to support. And Lambda@Edge replicas take hours to delete, which turns
+`terraform destroy` on a project into something you schedule.
+
+**Rejected: a shared secret in a custom origin header.** This was the plan for
+most of an afternoon and it is the standard pattern, so it is worth saying
+precisely why it lost. CloudFront would send `x-origin-verify: <secret>` and the
+application would refuse anything without it.
+
+It buys close to nothing here. Every project behind this module already
+authenticates every request against the account's shared credential, so a direct
+call to the Function URL is *already* refused by middleware after *already*
+costing one Lambda invocation. The secret check refuses the same request, at the
+same cost, one line earlier in the same stack. What it adds is a third secret to
+create and rotate, middleware in `project-template` and in every project
+generated before it, and a novel failure mode where a half-applied rotation
+locks an app out of itself — CloudFront and the function read the same parameter
+from two different applies.
+
+A secret header is worth its cost when the origin has no authentication of its
+own, or when there is something at the edge worth forcing traffic through. Here
+neither holds.
+
+**What is actually lost, stated plainly.** Nobody is obliged to come through
+CloudFront. Anything configured on the distribution is therefore bypassable, and
+an attacker can spin the function directly at the account's expense — bounded by
+Lambda's concurrency, visible in the budget, refused by the app, but real.
+
+Today the distribution carries no WAF, no rate limiting and no geo-restriction,
+so the set of bypassable controls is empty and the exposure is the one that
+already existed before this module. **Adding the first control worth bypassing is
+the trigger to revisit this**, and the honest options at that point all cost
+money: a flat-rate CloudFront plan (which bundles WAF, and would also absorb the
+hosted zone's $0.50/month), or moving the origin behind an ALB or a VPC origin at
+roughly $16/month. There is no free mechanism that closes this, which is the
+thing to know before promising one.
+
+**Rejected: `configuration_aliases` for the us-east-1 provider.** CloudFront
+accepts a viewer certificate only from us-east-1, and declaring
+`configuration_aliases = [aws.us_east_1]` is the tidy way to say a module needs a
+particular provider — Terraform then refuses at `init` if the caller has not
+passed one.
+
+It costs this module its only automated check. CI validates every directory
+under `modules/` as a root config, and a root module declaring
+`configuration_aliases` with nobody to satisfy them fails with "Provider
+configuration not present". Discovered by running it, not by reasoning about it.
+
+So the caller maps its own alias onto the module's default provider
+(`providers = { aws = aws.us_east_1 }`), everything in the module runs in
+us-east-1 — which is harmless, since CloudFront and Route 53 are global — and a
+`precondition` on the certificate replaces what `init` would have caught: a
+missing mapping fails the **plan**, naming the region it actually found. A
+project already deploying to us-east-1 needs no mapping at all.
+
+**Nothing here is billable, and the absence of a `cost_acknowledged` gate is
+therefore deliberate** — README rule 3 asks for the absence to read as a
+decision. Certificates are free, CloudFront's 1 TB and 10 M requests a month are
+always-free rather than twelve-month, alias queries to a CloudFront target are
+free at any volume, and Lambda-to-CloudFront origin transfer is $0/GB. There is
+no input to this module that can make any of that untrue. The $0.50/month the
+design does cost is the hosted zone, which is `aws-account`'s.
+
+The one billable thing within reach is pinned shut rather than left to a
+default: `viewer_certificate` sets `ssl_support_method = "sni-only"`, because
+the alternative — dedicated-IP custom SSL — is **$600/month** and is one
+dropdown away in the CloudFront console.

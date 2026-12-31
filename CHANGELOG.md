@@ -9,6 +9,30 @@ the note under that version).
 Versions follow semver *from the consumer's point of view*: MAJOR means an
 existing deployment cannot move onto this version by bumping the tag alone.
 
+## v5.0.0 — 2026-12-30
+
+**`app-subdomain` only.** Every other module is byte-identical to v4.1.0, so a
+config that does not use `app-subdomain` can re-pin with no other change.
+
+**What a consumer has to do:** add two arguments to the `app-subdomain` block.
+
+```hcl
+project     = "<the project's slug>"
+environment = var.environment
+```
+
+On a live distribution this is an in-place tag update: nothing is replaced and
+the hostname stays up.
+
+### Changed (breaking)
+
+- **`app-subdomain` requires `project` and `environment`**, and stamps them on
+  the distribution as `Project` and `Environment`. They are an access control:
+  `idea-workflow` allows a deploy role to change a distribution only when both
+  match its own. Required rather than defaulted, because an untagged
+  distribution is one its own project cannot update. That makes this MAJOR by
+  this file's definition: the tag cannot be bumped alone.
+
 ## v4.1.0 — 2026-08-25
 
 **One new module, nothing else touched.** `app-subdomain` publishes an existing

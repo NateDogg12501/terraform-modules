@@ -20,12 +20,12 @@ provider "aws" {
 }
 
 module "app" {
-  source = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/lambda-web-app?ref=v4.1.0"
+  source = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/lambda-web-app?ref=v5.0.0"
   # ...
 }
 
 module "domain" {
-  source    = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/app-subdomain?ref=v4.1.0"
+  source    = "git::https://github.com/NateDogg12501/terraform-modules.git//modules/app-subdomain?ref=v5.0.0"
   providers = { aws = aws.us_east_1 }
 
   # Composed here, not in the module: this config is what knows the environment.
@@ -35,6 +35,11 @@ module "domain" {
   hosted_zone_id = "Z0123456789ABCDEFGHIJ"
 
   lambda_function_url = module.app.lambda_function_url
+
+  # Tagged onto the distribution. The deploy role may only change one that
+  # carries its own project and environment.
+  project     = local.slug
+  environment = var.environment
 }
 
 output "url" {
@@ -70,6 +75,14 @@ message about validation rather than about delegation.
 
 `aws-account`'s README has the procedure. In short: `terraform output
 apps_hosted_zone_name_servers`, then set those four at the registrar.
+
+## The ownership tags are an access control
+
+`project` and `environment` become the distribution's `Project` and
+`Environment` tags, and per-project deploy roles are allowed to change a
+distribution only when both match. **Changing either value on a live
+distribution locks its deploy role out of it**, and the role is not allowed to
+rewrite them, so a rename needs an administrator.
 
 ## The Function URL stays public
 

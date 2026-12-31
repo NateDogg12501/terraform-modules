@@ -22,6 +22,42 @@ variable "hostname" {
   }
 }
 
+variable "project" {
+  description = <<-EOT
+    The project that owns this distribution, e.g. "kids-ledger". Stamped as the
+    `Project` tag.
+
+    Required, with no default, because a deploy role is allowed to change only
+    a distribution carrying its own project and environment. An untagged one
+    cannot be updated by its own project, so forgetting this has to fail the
+    plan rather than a later deploy.
+
+    Must equal the slug the deploy role was provisioned with.
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.project))
+    error_message = "project must be the project's slug: lowercase letters, digits and hyphens (e.g. \"kids-ledger\")."
+  }
+}
+
+variable "environment" {
+  description = <<-EOT
+    The environment this distribution serves, e.g. "staging". Stamped as the
+    `Environment` tag.
+
+    Separate from `project` rather than joined to it, so a policy can match
+    one project, one environment tier, or both. Required for the same reason.
+  EOT
+  type        = string
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.environment))
+    error_message = "environment must be lowercase letters, digits and hyphens (e.g. \"staging\")."
+  }
+}
+
 variable "hosted_zone_id" {
   description = <<-EOT
     The Route 53 public hosted zone this module writes into — both the

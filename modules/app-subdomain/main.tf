@@ -123,6 +123,15 @@ resource "aws_cloudfront_distribution" "app" {
 
   aliases = [var.hostname]
 
+  # Who owns this distribution. Not decoration: a distribution id is minted at
+  # creation, so no IAM policy can name one in advance, and these two tags are
+  # what a per-project deploy role's policy matches instead. The provider sends
+  # them inside CreateDistributionWithTags, so there is no untagged moment.
+  tags = {
+    Project     = var.project
+    Environment = var.environment
+  }
+
   origin {
     domain_name = local.origin_domain
     origin_id   = local.origin_id

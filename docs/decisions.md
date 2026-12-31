@@ -279,3 +279,24 @@ The one billable thing within reach is pinned shut rather than left to a
 default: `viewer_certificate` sets `ssl_support_method = "sni-only"`, because
 the alternative — dedicated-IP custom SSL — is **$600/month** and is one
 dropdown away in the CloudFront console.
+
+## 2026-12-30 — `app-subdomain` requires an owner, as two tags (v5.0.0)
+
+**Decision.** `project` and `environment` are required inputs, stamped on the
+distribution as separate `Project` and `Environment` tags.
+
+**Why.** A distribution id is minted at creation, so no IAM policy can name one
+in advance. Tags are the only thing a per-project deploy role can be scoped by.
+`idea-workflow`'s `docs/decisions.md`, same date, has the policy and the
+measurements.
+
+**Why two tags and not one `<project>-<environment>` value.** A policy can match
+both together at no extra cost, and a wider role can later match a whole
+environment tier without a wildcard. `Project` is already the key on the deploy
+roles themselves.
+
+**Why required.** An optional tag fails late and confusingly: the first deploy
+works and the next one is refused. A missing required input fails the plan.
+
+**Consequence.** Changing either value on a live distribution locks its deploy
+role out, and the role may not rewrite them. A rename needs an administrator.
